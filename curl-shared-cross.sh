@@ -1110,7 +1110,7 @@ _curl_version_ge() {
 
 curl_config() {
     echo "Configuring curl, Arch: ${ARCH}" | tee "${RELEASE_DIR}/running"
-    local with_ech ac_cv_header_stdatomic_h enable_smb enable_proxy_http3 enable_tls_srp enable_httpsig
+    local with_ech ac_cv_header_stdatomic_h enable_smb enable_ntlm enable_proxy_http3 enable_tls_srp enable_httpsig
 
     if [ "${ARCH}" = "mips" ] && [ "${LIBC}" != "musl" ]; then
         ac_cv_header_stdatomic_h="ac_cv_header_stdatomic_h=no"
@@ -1141,6 +1141,14 @@ curl_config() {
         echo "cURL version ${CURL_VERSION} has removed SMB support, disabling it"
     else
         enable_smb="--enable-smb"
+    fi
+
+    # NTLM support was removed in cURL 8.24.0, only enable it for older versions
+    # https://github.com/curl/curl/pull/22933
+    if _curl_version_ge 8.24.0; then
+        echo "cURL version ${CURL_VERSION} has removed NTLM support, disabling it"
+    else
+        enable_ntlm="--enable-ntlm"
     fi
 
     # HTTP/3 proxy support was added in cURL 8.21.0, only enable it for newer versions
@@ -1178,7 +1186,7 @@ curl_config() {
         --enable-file --enable-http \
         --enable-ftp --enable-telnet --enable-tftp \
         --enable-pop3 --enable-imap --enable-smtp \
-        --enable-gopher --enable-mqtt "${enable_smb}" --enable-ntlm \
+        --enable-gopher --enable-mqtt "${enable_smb}" "${enable_ntlm}" \
         --enable-doh --enable-dateparse --enable-verbose \
         --enable-alt-svc --enable-websockets \
         --enable-ipv6 --enable-unix-sockets --enable-socketpair \
@@ -1293,7 +1301,7 @@ _arch_valid() {
 
 _build_in_docker() {
     echo "Not running in docker, starting a docker container to build cURL."
-    local container_image
+    local container_image exit_code_file exit_code
 
     cd "$(dirname "$0")";
     base_name=$(basename "$0")
@@ -1308,6 +1316,9 @@ _build_in_docker() {
     #   mount the current directory into the container,
     #   pass all the environment variables to the container,
     #   log the output to a file.
+    # A pipeline returns the exit code of tee, save the exit code of docker to a file.
+    exit_code_file="${container_name}.exit"
+    {
     docker run --rm \
         --name "${container_name}" \
         --network host \
@@ -1315,6 +1326,7 @@ _build_in_docker() {
         -e HTTP_PROXY="${HTTP_PROXY}" \
         -e HTTPS_PROXY="${HTTPS_PROXY}" \
         -e RELEASE_DIR="${RELEASE_DIR}" \
+        -e TOKEN_READ \
         -e ARCHES="${ARCHES}" \
         -e ENABLE_DEBUG="${ENABLE_DEBUG}" \
         -e CURL_VERSION="${CURL_VERSION}" \
@@ -1337,10 +1349,15 @@ _build_in_docker() {
         -e LIBC="${LIBC}" \
         -e QBT_MUSL_CROSS_MAKE_VERSION="${QBT_MUSL_CROSS_MAKE_VERSION}" \
         -e STATIC_LIBRARY="${STATIC_LIBRARY}" \
-        "${container_image}" sh "${RELEASE_DIR}/${base_name}" 2>&1 | tee -a "${container_name}.log"
+        "${container_image}" sh "${RELEASE_DIR}/${base_name}" 2>&1
+    echo $? > "${exit_code_file}"
+    } | tee -a "${container_name}.log"
 
-    # Exit script after docker finishes
-    exit;
+    exit_code=$(cat "${exit_code_file}" 2>/dev/null)
+    rm -f "${exit_code_file}"
+
+    # Exit script after docker finishes, with the exit code of the container
+    exit "${exit_code:-1}";
 }
 
 compile() {
